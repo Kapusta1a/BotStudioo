@@ -81,7 +81,7 @@ function draftMessage(row) {
 }
 
 
-async function fetchJson(url, options = {}, timeoutMs = 45000) {
+async function fetchJson(url, options = {}, timeoutMs = 18000) {
   const response = await fetch(url, {
     ...options,
     signal: AbortSignal.timeout(timeoutMs)
@@ -91,10 +91,7 @@ async function fetchJson(url, options = {}, timeoutMs = 45000) {
 }
 
 async function findOpenStreetMapLeads(city) {
-  const headers = { "User-Agent": "BOT-STUDIO-CRM/1.1 (public business discovery)" };
-
-  // Resolve the city explicitly inside Russia; the previous city= parameter
-  // was too restrictive and often returned no result for smaller towns.
+  const headers = { "User-Agent": "BOT-STUDIO-CRM/1.2 (public business discovery)" };
   const geocodeUrl = new URL("https://nominatim.openstreetmap.org/search");
   geocodeUrl.search = new URLSearchParams({
     q: city + ", Россия",
@@ -103,9 +100,9 @@ async function findOpenStreetMapLeads(city) {
     limit: "1",
     addressdetails: "1"
   });
-  const places = await fetchJson(geocodeUrl, { headers }, 15000);
+  const places = await fetchJson(geocodeUrl, { headers }, 12000);
   if (!places.length) {
-    return { found: [], message: "Город не найден в OpenStreetMap. Попробуйте написать название вместе с регионом." };
+    return { found: [], message: "Город не найден в OpenStreetMap. Попробуйте указать регион." };
   }
 
   const place = places[0];
@@ -115,18 +112,16 @@ async function findOpenStreetMapLeads(city) {
     throw new Error("Геокодер вернул некорректные координаты города");
   }
 
-  // Search a broad set of named public businesses and organisations.
-  // The former "out center tags 45" clause was invalid Overpass QL
-  // and made every search fail with a parser error.
-  const query = `[out:json][timeout:35];
+  // Smaller radius and a capped result set keep Overpass requests lightweight.
+  // Focus on business-relevant tags rather than every amenity in the city.
+  const query = `[out:json][timeout:12];
 (
-  nwr(around:7000,${lat},${lon})[name][shop];
-  nwr(around:7000,${lat},${lon})[name][office];
-  nwr(around:7000,${lat},${lon})[name][amenity];
-  nwr(around:7000,${lat},${lon})[name][craft];
-  nwr(around:7000,${lat},${lon})[name][tourism];
+  nwr(around:3000,${lat},${lon})[name][shop];
+  nwr(around:3000,${lat},${lon})[name][office];
+  nwr(around:3000,${lat},${lon})[name][craft];
+  nwr(around:3000,${lat},${lon})[name][amenity~"^(restaurant|cafe|fast_food|bank|clinic|dentist|car_repair|car_rental|fuel)$"];
 );
-out center;`;
+out center 60;`;
 
   const endpoints = [
     "https://overpass-api.de/api/interpreter",
@@ -134,22 +129,24 @@ out center;`;
     "https://overpass.private.coffee/api/interpreter"
   ];
   let data;
-  let lastError;
+  const errors = [];
   for (const endpoint of endpoints) {
     try {
       data = await fetchJson(endpoint, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ data: query })
-      }, 50000);
+      }, 18000);
       if (data.remark) throw new Error("Overpass: " + data.remark);
       break;
     } catch (error) {
-      lastError = error;
-      console.error("Overpass endpoint failed:", endpoint, error.message);
+      errors.push(new URL(endpoint).hostname + ": " + (error?.message || "unknown error"));
+      console.error("Overpass endpoint failed:", endpoint, error?.stack || error);
     }
   }
-  if (!data) throw new Error("Все серверы OpenStreetMap временно недоступны: " + (lastError?.message || "unknown error"));
+  if (!data) {
+    throw new Error("Серверы карт не ответили на облегчённый запрос. " + errors.join(" | ").slice(0, 220));
+  }
 
   const found = [];
   const seen = new Set();
@@ -161,7 +158,7 @@ out center;`;
     if (seen.has(ref)) continue;
     seen.add(ref);
 
-    const kind = tags.shop || tags.office || tags.amenity || tags.craft || tags.tourism || "организация";
+    const kind = tags.shop || tags.office || tags.craft || tags.amenity || "организация";
     const contact =
       tags.website || tags["contact:website"] ||
       tags.phone || tags["contact:phone"] ||
@@ -188,11 +185,7 @@ out center;`;
     if (found.length >= 50) break;
   }
 
-  return {
-    found,
-    total: (data.elements || []).length,
-    location: place.display_name
-  };
+  return { found, total: (data.elements || []).length, location: place.display_name };
 }
 
 bot.command("start", async (ctx) => {
@@ -213,7 +206,7 @@ bot.command("find", async (ctx) => {
     if (!result.found.length) return ctx.reply(result.message || "Новых организаций не найдено. Объектов в выдаче: " + (result.total || 0) + ". Возможно, они уже сохранены.");
     const lines = result.found.slice(0,25).map(x => "#" + x.id + " · " + x.name + " — " + x.kind).join("\n");
     await ctx.reply("Добавлено новых организаций: " + result.found.length + "\nИсточник: OpenStreetMap\n\n" + lines + "\n\nПроверьте карточки через /lead ID: данные могут быть неполными или устаревшими.");
-  } catch (e) { console.error("Lead discovery failed:", e?.stack || e); await ctx.reply("Поиск не завершился: " + String(e?.message || "неизвестная ошибка").slice(0, 300) + "\\nПопробуйте ещё раз немного позже."); }
+  } catch (e) { console.error("Lead discovery failed:", e?.stack || e); await ctx.reply("Поиск не завершился: " + String(e?.message || "неизвестная ошибка").slice(0, 300) + "\nПопробуйте ещё раз немного позже."); }
 });
 bot.command("id", async (ctx) => {
   await ctx.reply(`Ваш Telegram ID: ${ctx.from.id}`);
