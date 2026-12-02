@@ -1,6 +1,8 @@
 require("dotenv").config();
 
 const http = require("node:http");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const { Bot, Keyboard, session } = require("grammy");
 const { Pool } = require("pg");
 
@@ -196,13 +198,55 @@ async function start() {
     )
   `);
 
-  const server = http.createServer((req, res) => {
-    if (req.url === "/health") {
+  const publicDir = path.resolve(__dirname, "..", "public");
+  const mimeTypes = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".txt": "text/plain; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8"
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const requestUrl = new URL(req.url, "http://localhost");
+    if (requestUrl.pathname === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ ok: true, service: "bot-studio" }));
     }
-    res.writeHead(404);
-    res.end("Not found");
+
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { "allow": "GET, HEAD" });
+      return res.end("Method not allowed");
+    }
+
+    let pathname;
+    try {
+      pathname = decodeURIComponent(requestUrl.pathname);
+    } catch {
+      res.writeHead(400);
+      return res.end("Bad request");
+    }
+
+    const relativePath = pathname === "/" ? "index.html" : pathname.replace(/^\\/+/, "");
+    const filePath = path.resolve(publicDir, relativePath);
+    if (filePath !== publicDir && !filePath.startsWith(publicDir + path.sep)) {
+      res.writeHead(403);
+      return res.end("Forbidden");
+    }
+
+    try {
+      const body = await fs.readFile(filePath);
+      const contentType = mimeTypes[path.extname(filePath).toLowerCase()] || "application/octet-stream";
+      res.writeHead(200, {
+        "content-type": contentType,
+        "cache-control": filePath.endsWith(".html") ? "no-cache" : "public, max-age=3600"
+      });
+      return res.end(req.method === "HEAD" ? undefined : body);
+    } catch {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      return res.end("Not found");
+    }
   });
 
   const port = Number(process.env.PORT || 10000);
