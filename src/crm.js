@@ -266,7 +266,7 @@ async function start() {
     )
   `);
   await pool.query("ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS source_ref TEXT");
-  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_source_ref_unique ON crm_leads(source_ref) WHERE source_ref IS NOT NULL");
+  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_source_ref_unique ON crm_leads(source_ref)");
   const server = http.createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
