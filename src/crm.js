@@ -126,7 +126,7 @@ async function findOpenStreetMapLeads(city) {
   nwr(around:7000,${lat},${lon})[name][craft];
   nwr(around:7000,${lat},${lon})[name][tourism];
 );
-out center 80;`;
+out center;`;
 
   const endpoints = [
     "https://overpass-api.de/api/interpreter",
