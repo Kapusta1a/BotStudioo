@@ -116,8 +116,8 @@ async function findOpenStreetMapLeads(city) {
   }
 
   // Search a broad set of named public businesses and organisations.
-  // "out center 80" is valid Overpass QL; the former "out center tags 45"
-  // caused parser errors on Overpass and made every search fail.
+  // The former "out center tags 45" clause was invalid Overpass QL
+  // and made every search fail with a parser error.
   const query = `[out:json][timeout:35];
 (
   nwr(around:7000,${lat},${lon})[name][shop];
