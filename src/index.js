@@ -228,7 +228,7 @@ async function start() {
       return res.end("Bad request");
     }
 
-    const relativePath = pathname === "/" ? "index.html" : pathname.replace(/^\\/+/, "");
+    const relativePath = pathname === "/" ? "index.html" : pathname.slice(1);
     const filePath = path.resolve(publicDir, relativePath);
     if (filePath !== publicDir && !filePath.startsWith(publicDir + path.sep)) {
       res.writeHead(403);
