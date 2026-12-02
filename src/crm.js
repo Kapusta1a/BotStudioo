@@ -261,8 +261,11 @@ async function start() {
       status TEXT NOT NULL DEFAULT 'new',
       created_by TEXT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n      source_ref TEXT\n    )
-  `);\n  await pool.query("ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS source_ref TEXT");\n  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_source_ref_unique ON crm_leads(source_ref) WHERE source_ref IS NOT NULL");
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      source_ref TEXT\n    )
+  `);
+  await pool.query("ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS source_ref TEXT");
+  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_source_ref_unique ON crm_leads(source_ref) WHERE source_ref IS NOT NULL");
   const server = http.createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
