@@ -80,6 +80,32 @@ function draftMessage(row) {
   ].join("\n");
 }
 
+
+async function findOpenStreetMapLeads(city) {
+  const headers = { "User-Agent": "BOT-STUDIO-CRM/1.0" };
+  const u = new URL("https://nominatim.openstreetmap.org/search");
+  u.search = new URLSearchParams({ city, country: "Россия", format: "jsonv2", limit: "1" });
+  const g = await fetch(u, { headers });
+  if (!g.ok) throw new Error("Nominatim HTTP " + g.status);
+  const places = await g.json();
+  if (!places.length) return { found: [], message: "Город не найден. Уточните название." };
+  const p = places[0];
+  const q = `[out:json][timeout:25];(node(around:7000,${p.lat},${p.lon})[name][~"^(shop|office|amenity|craft|tourism)$"~"."];way(around:7000,${p.lat},${p.lon})[name][~"^(shop|office|amenity|craft|tourism)$"~"."];);out center tags 45;`;
+  const r = await fetch("https://overpass-api.de/api/interpreter", { method:"POST", headers:{...headers,"Content-Type":"application/x-www-form-urlencoded"}, body:new URLSearchParams({data:q}) });
+  if (!r.ok) throw new Error("Overpass HTTP " + r.status);
+  const data = await r.json(), found = [];
+  for (const item of data.elements || []) {
+    const t = item.tags || {}, name = t.name || t.brand;
+    if (!name) continue;
+    const kind = t.shop || t.office || t.amenity || t.craft || t.tourism || "организация";
+    const contact = t.website || t["contact:website"] || t.phone || t["contact:phone"] || t.email || t["contact:email"] || `https://www.openstreetmap.org/${item.type}/${item.id}`;
+    const ref = `osm:${item.type}:${item.id}`;
+    const saved = await pool.query("INSERT INTO crm_leads (company,niche,city,contact,need,service,status,created_by,source_ref) VALUES ($1,$2,$3,$4,$5,$6,'new','finder',$7) ON CONFLICT (source_ref) DO NOTHING RETURNING id", [name,String(kind),city,String(contact),"Проверить актуальность контактов и возможную потребность в сайте или онлайн-записи.","Telegram-бот или сайт",ref]);
+    if (saved.rowCount) found.push({id:saved.rows[0].id,name,kind});
+  }
+  return {found,total:(data.elements || []).length};
+}
+
 bot.command("start", async (ctx) => {
   if (!adminOnly(ctx)) return ctx.reply("Этот CRM доступен только владельцу BOT STUDIO.");
   await ctx.reply(
@@ -87,13 +113,26 @@ bot.command("start", async (ctx) => {
     { reply_markup: mainKeyboard() }
   );
 });
+
+bot.command("find", async (ctx) => {
+  if (!adminOnly(ctx)) return;
+  const city = String(ctx.match || "").trim();
+  if (city.length < 2) return ctx.reply("Укажите город: /find Казань. Поиск по открытым данным OpenStreetMap в радиусе около 7 км от центра.");
+  await ctx.reply("Ищу организации в «" + city + "» по OpenStreetMap. Подождите...");
+  try {
+    const result = await findOpenStreetMapLeads(city);
+    if (!result.found.length) return ctx.reply(result.message || "Новых организаций не найдено. Объектов в выдаче: " + (result.total || 0) + ". Возможно, они уже сохранены.");
+    const lines = result.found.slice(0,25).map(x => "#" + x.id + " · " + x.name + " — " + x.kind).join("\n");
+    await ctx.reply("Добавлено новых организаций: " + result.found.length + "\nИсточник: OpenStreetMap\n\n" + lines + "\n\nПроверьте карточки через /lead ID: данные могут быть неполными или устаревшими.");
+  } catch (e) { console.error("Lead discovery failed:",e); await ctx.reply("Поиск временно недоступен. Попробуйте позже."); }
+});
 bot.command("id", async (ctx) => {
   await ctx.reply(`Ваш Telegram ID: ${ctx.from.id}`);
 });
 bot.command("help", async (ctx) => {
   if (!adminOnly(ctx)) return;
   await ctx.reply(
-    "Команды CRM:\n/add — добавить компанию\n/leads — последние клиенты\n/lead ID — карточка клиента\n/draft ID — подготовить сообщение\n/status ID STATUS — изменить статус\n/stats — статистика\n/id — показать ваш Telegram ID\n/cancel — отменить ввод\n\nСтатусы: new, prepared, contacted, replied, negotiating, won, lost",
+    "Команды CRM:\n/add — добавить компанию\n/find ГОРОД — поиск организаций\n/leads — последние клиенты\n/lead ID — карточка клиента\n/draft ID — подготовить сообщение\n/status ID STATUS — изменить статус\n/stats — статистика\n/id — показать ваш Telegram ID\n/cancel — отменить ввод\n\nСтатусы: new, prepared, contacted, replied, negotiating, won, lost",
     { reply_markup: mainKeyboard() }
   );
 });
@@ -222,9 +261,8 @@ async function start() {
       status TEXT NOT NULL DEFAULT 'new',
       created_by TEXT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )
-  `);
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n      source_ref TEXT\n    )
+  `);\n  await pool.query("ALTER TABLE crm_leads ADD COLUMN IF NOT EXISTS source_ref TEXT");\n  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS crm_leads_source_ref_unique ON crm_leads(source_ref) WHERE source_ref IS NOT NULL");
   const server = http.createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
