@@ -81,111 +81,69 @@ function draftMessage(row) {
 }
 
 
-async function fetchJson(url, options = {}, timeoutMs = 18000) {
-  const response = await fetch(url, {
-    ...options,
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+async function fetchJson(url, options = {}, timeoutMs = 15000) {
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) throw new Error(`HTTP ${response.status} from ${new URL(url).hostname}`);
   return response.json();
 }
 
 async function findOpenStreetMapLeads(city) {
-  const headers = { "User-Agent": "BOT-STUDIO-CRM/1.2 (public business discovery)" };
-  const geocodeUrl = new URL("https://nominatim.openstreetmap.org/search");
-  geocodeUrl.search = new URLSearchParams({
-    q: city + ", Россия",
-    countrycodes: "ru",
-    format: "jsonv2",
-    limit: "1",
-    addressdetails: "1"
-  });
-  const places = await fetchJson(geocodeUrl, { headers }, 12000);
-  if (!places.length) {
-    return { found: [], message: "Город не найден в OpenStreetMap. Попробуйте указать регион." };
-  }
-
-  const place = places[0];
-  const lat = Number(place.lat);
-  const lon = Number(place.lon);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    throw new Error("Геокодер вернул некорректные координаты города");
-  }
-
-  // Smaller radius and a capped result set keep Overpass requests lightweight.
-  // Focus on business-relevant tags rather than every amenity in the city.
-  const query = `[out:json][timeout:12];
-(
-  nwr(around:3000,${lat},${lon})[name][shop];
-  nwr(around:3000,${lat},${lon})[name][office];
-  nwr(around:3000,${lat},${lon})[name][craft];
-  nwr(around:3000,${lat},${lon})[name][amenity~"^(restaurant|cafe|fast_food|bank|clinic|dentist|car_repair|car_rental|fuel)$"];
-);
-out center 60;`;
-
-  const endpoints = [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter"
-  ];
-  let data;
-  const errors = [];
-  for (const endpoint of endpoints) {
-    try {
-      data = await fetchJson(endpoint, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ data: query })
-      }, 18000);
-      if (data.remark) throw new Error("Overpass: " + data.remark);
-      break;
-    } catch (error) {
-      errors.push(new URL(endpoint).hostname + ": " + (error?.message || "unknown error"));
-      console.error("Overpass endpoint failed:", endpoint, error?.stack || error);
-    }
-  }
-  if (!data) {
-    throw new Error("Серверы карт не ответили на облегчённый запрос. " + errors.join(" | ").slice(0, 220));
-  }
-
+  const apiKey = process.env.DGIS_API_KEY;
+  if (!apiKey) throw new Error("Не задан DGIS_API_KEY в Render. Добавьте демо-ключ 2ГИС в Environment.");
+  
+  const queries = ["автосервис", "автомойка", "магазин", "кафе", "салон красоты", "стоматология", "фитнес"];
   const found = [];
   const seen = new Set();
-  for (const item of data.elements || []) {
-    const tags = item.tags || {};
-    const name = tags.name || tags.brand;
-    if (!name) continue;
-    const ref = `osm:${item.type}:${item.id}`;
-    if (seen.has(ref)) continue;
-    seen.add(ref);
+  const errors = [];
 
-    const kind = tags.shop || tags.office || tags.craft || tags.amenity || "организация";
-    const contact =
-      tags.website || tags["contact:website"] ||
-      tags.phone || tags["contact:phone"] ||
-      tags.email || tags["contact:email"] ||
-      `https://www.openstreetmap.org/${item.type}/${item.id}`;
-
-    const saved = await pool.query(
-      `INSERT INTO crm_leads
-        (company,niche,city,contact,need,service,status,created_by,source_ref)
-       VALUES ($1,$2,$3,$4,$5,$6,'new','finder',$7)
-       ON CONFLICT (source_ref) DO NOTHING
-       RETURNING id`,
-      [
-        String(name).slice(0, 250),
-        String(kind).slice(0, 120),
-        city,
-        String(contact).slice(0, 500),
-        "Проверить актуальность публичных контактов и оценить, может ли бизнесу помочь сайт, онлайн-запись или обработка заявок.",
-        "Telegram-бот или сайт",
-        ref
-      ]
-    );
-    if (saved.rowCount) found.push({ id: saved.rows[0].id, name, kind });
-    if (found.length >= 50) break;
+  for (const category of queries) {
+    const url = new URL("https://catalog.api.2gis.com/3.0/items");
+    url.search = new URLSearchParams({
+      q: category + " " + city,
+      type: "branch",
+      page_size: "10",
+      key: apiKey
+    });
+    try {
+      const data = await fetchJson(url, {}, 15000);
+      if (data.meta?.code !== 200) {
+        throw new Error(data.meta?.error?.message || "2ГИС вернул код " + data.meta?.code);
+      }
+      for (const item of data.result?.items || []) {
+        if (!item.id || !item.name || seen.has(String(item.id))) continue;
+        seen.add(String(item.id));
+        const address = item.address_name || "адрес не указан";
+        const contact = item.external_content?.url || "https://2gis.ru/search/" + encodeURIComponent(item.name + " " + city);
+        const kind = item.rubrics?.map(x => x.name).filter(Boolean).slice(0, 3).join(", ") || category;
+        const saved = await pool.query(
+          `INSERT INTO crm_leads
+            (company,niche,city,contact,need,service,status,created_by,source_ref)
+           VALUES ($1,$2,$3,$4,$5,$6,'new','finder',$7)
+           ON CONFLICT (source_ref) DO NOTHING
+           RETURNING id`,
+          [
+            String(item.name).slice(0, 250),
+            String(kind).slice(0, 120),
+            city,
+            String(contact).slice(0, 500),
+            "Адрес: " + address + ". Проверить публичные контакты и оценить, может ли бизнесу помочь сайт, онлайн-запись или обработка заявок.",
+            "Telegram-бот или сайт",
+            "2gis:" + String(item.id)
+          ]
+        );
+        if (saved.rowCount) found.push({ id: saved.rows[0].id, name: item.name, kind, address });
+      }
+    } catch (error) {
+      errors.push(category + ": " + (error?.message || "ошибка"));
+      console.error("2GIS search failed:", category, error?.stack || error);
+      if (/401|403|invalid.*key|key.*invalid/i.test(error?.message || "")) break;
+    }
   }
 
-  return { found, total: (data.elements || []).length, location: place.display_name };
+  if (!found.length && errors.length) {
+    throw new Error("2ГИС не вернул организации. " + errors.slice(0, 3).join(" | ").slice(0, 240));
+  }
+  return { found, total: found.length, errors };
 }
 
 bot.command("start", async (ctx) => {
@@ -199,13 +157,13 @@ bot.command("start", async (ctx) => {
 bot.command("find", async (ctx) => {
   if (!adminOnly(ctx)) return;
   const city = String(ctx.match || "").trim();
-  if (city.length < 2) return ctx.reply("Укажите город: /find Казань. Поиск по открытым данным OpenStreetMap в радиусе около 7 км от центра.");
-  await ctx.reply("Ищу организации в «" + city + "» по OpenStreetMap. Подождите...");
+  if (city.length < 2) return ctx.reply("Укажите город: /find Казань. Поиск организаций через 2ГИС.");
+  await ctx.reply("Ищу организации в «" + city + "» через 2ГИС. Подождите...");
   try {
     const result = await findOpenStreetMapLeads(city);
     if (!result.found.length) return ctx.reply(result.message || "Новых организаций не найдено. Объектов в выдаче: " + (result.total || 0) + ". Возможно, они уже сохранены.");
     const lines = result.found.slice(0,25).map(x => "#" + x.id + " · " + x.name + " — " + x.kind).join("\n");
-    await ctx.reply("Добавлено новых организаций: " + result.found.length + "\nИсточник: OpenStreetMap\n\n" + lines + "\n\nПроверьте карточки через /lead ID: данные могут быть неполными или устаревшими.");
+    await ctx.reply("Добавлено новых организаций: " + result.found.length + "\nИсточник: 2ГИС\n\n" + lines + "\n\nПроверьте карточки через /lead ID: данные могут быть неполными или устаревшими.");
   } catch (e) { console.error("Lead discovery failed:", e?.stack || e); await ctx.reply("Поиск не завершился: " + String(e?.message || "неизвестная ошибка").slice(0, 300) + "\nПопробуйте ещё раз немного позже."); }
 });
 bot.command("id", async (ctx) => {
